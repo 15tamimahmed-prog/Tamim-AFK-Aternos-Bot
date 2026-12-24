@@ -43,6 +43,10 @@
   },
   "movement": {
     "enabled": true,
+    "forced-move": {
+      "enabled": true,
+      "interval": 120
+    },
     "circle-walk": {
       "enabled": true,
       "radius": 4,
