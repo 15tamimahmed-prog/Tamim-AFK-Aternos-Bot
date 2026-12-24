@@ -1499,7 +1499,7 @@ function initializeModules(bot, mcData, defaultMove) {
     // Hotbar cycling
     addInterval(
       () => {
-        if (!bot || !botState.connected) return;
+        if (!bot || !botState.connected || botState.fighting) return;
         try {
           const slot = Math.floor(Math.random() * 9);
           bot.setQuickBarSlot(slot);
@@ -1514,6 +1514,7 @@ function initializeModules(bot, mcData, defaultMove) {
         if (
           !bot ||
           !botState.connected ||
+          botState.fighting ||
           typeof bot.setControlState !== "function"
         )
           return;
@@ -1617,7 +1618,7 @@ function initializeModules(bot, mcData, defaultMove) {
     avoidMobs(bot);
   }
   if (config.modules.combat) {
-    combatModule(bot, mcData);
+    combatModule(bot, mcData, defaultMove);
   }
   if (config.modules.beds) {
     bedModule(bot, mcData);
@@ -1638,7 +1639,7 @@ function startCircleWalk(bot, defaultMove) {
   let lastPathTime = 0;
 
   addInterval(() => {
-    if (!bot || !botState.connected) return;
+    if (!bot || !botState.connected || botState.fighting) return;
     const now = Date.now();
     if (now - lastPathTime < 2000) return;
     lastPathTime = now;
@@ -1684,7 +1685,7 @@ function startRandomJump(bot) {
 
 function startLookAround(bot) {
   addInterval(() => {
-    if (!bot || !botState.connected) return;
+    if (!bot || !botState.connected || botState.fighting) return;
     try {
       const yaw = Math.random() * Math.PI * 2 - Math.PI;
       const pitch = (Math.random() * Math.PI) / 2 - Math.PI / 4;
@@ -1735,14 +1736,45 @@ function avoidMobs(bot) {
   }, 2000);
 }
 
-// Combat module
+// Combat module: chase hostile mobs that come close and hit them
+// Attacking these neutral mobs only turns them (and their friends) against the bot
+const LEAVE_ALONE = ["enderman", "zombified_piglin", "zombie_pigman"];
+const ATTACK_REACH = 3.2;
+const CHASE_RANGE = 16;
+
+function isHostile(e) {
+  // e.kind is the same on every version; e.type is "mob" or "hostile" depending on it
+  return e.kind === "Hostile mobs" && !LEAVE_ALONE.includes(e.name);
+}
+
+function bestWeapon(bot) {
+  const tiers = ["netherite", "diamond", "iron", "stone", "golden", "wooden"];
+  for (const type of ["_sword", "_axe"]) {
+    for (const tier of tiers) {
+      const item = bot.inventory.items().find((i) => i.name === tier + type);
+      if (item) return item;
+    }
+  }
+  return null;
+}
+
 // FIX: attack cooldown for 1.9+ (600ms minimum between attacks)
-// FIX: lock onto a target for multiple ticks instead of randomly switching every tick
-// FIX: autoEat - use i.foodPoints directly (mineflayer item property) instead of broken mcData lookup
-function combatModule(bot, mcData) {
+function combatModule(bot, mcData, defaultMove) {
   let lastAttackTime = 0;
-  let lockedTarget = null;
-  let lockedTargetExpiry = 0;
+  let lastSearchTime = 0;
+  let target = null;
+  let eating = false;
+
+  const stopFighting = () => {
+    target = null;
+    botState.fighting = false;
+    bot.pathfinder.setGoal(null);
+    if (config.utils["anti-afk"]?.enabled && config.utils["anti-afk"].sneak) {
+      bot.setControlState("sneak", true);
+    }
+  };
+
+  botState.fighting = false;
 
   // FIX: use physicsTick (not the deprecated physicTick)
   bot.on("physicsTick", () => {
@@ -1750,58 +1782,68 @@ function combatModule(bot, mcData) {
     if (!config.combat["attack-mobs"]) return;
 
     const now = Date.now();
-    // FIX: 1.9+ attack cooldown - respect at least 600ms between swings
-    if (now - lastAttackTime < 620) return;
-
     try {
-      // FIX: only pick a new target if current one is gone or lock expired
-      if (
-        lockedTarget &&
-        now < lockedTargetExpiry &&
-        bot.entities[lockedTarget.id] &&
-        lockedTarget.position
-      ) {
-        const dist = bot.entity.position.distanceTo(lockedTarget.position);
-        if (dist < 4) {
-          bot.attack(lockedTarget);
-          lastAttackTime = now;
+      // Look for the nearest hostile mob a few times a second
+      if (now - lastSearchTime >= 250) {
+        lastSearchTime = now;
+        const nearest = bot.nearestEntity(
+          (e) =>
+            isHostile(e) &&
+            bot.entity.position.distanceTo(e.position) < CHASE_RANGE,
+        );
+        if (!nearest) {
+          if (target) stopFighting();
           return;
-        } else {
-          lockedTarget = null;
+        }
+        if (nearest !== target) {
+          target = nearest;
+          botState.fighting = true;
+          bot.setControlState("sneak", false); // sneaking is too slow to chase
+          bot.pathfinder.setMovements(defaultMove);
+          bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+          addLog(`[Combat] Fighting ${target.name}`);
         }
       }
 
-      // Pick a new target
-      const mobs = Object.values(bot.entities).filter(
-        (e) =>
-          e.type === "mob" &&
-          e.position &&
-          bot.entity.position.distanceTo(e.position) < 4,
-      );
-      if (mobs.length > 0) {
-        lockedTarget = mobs[0];
-        lockedTargetExpiry = now + 3000; // stick to same mob for 3 seconds
-        bot.attack(lockedTarget);
-        lastAttackTime = now;
+      if (!target || !bot.entities[target.id] || eating) return;
+      // FIX: 1.9+ attack cooldown - respect at least 600ms between swings
+      if (now - lastAttackTime < 620) return;
+      if (bot.entity.position.distanceTo(target.position) > ATTACK_REACH) return;
+
+      lastAttackTime = now;
+      const weapon = bestWeapon(bot);
+      if (weapon && bot.heldItem?.name !== weapon.name) {
+        bot
+          .equip(weapon, "hand")
+          .catch((e) => addLog("[Combat] Equip error:", e.message));
+        return; // swing on the next cooldown, with the weapon in hand
       }
+      bot.lookAt(target.position.offset(0, target.height * 0.8, 0), true);
+      bot.attack(target);
     } catch (e) {
       addLog("[Combat] Error:", e.message);
     }
   });
 
-  // FIX: autoEat - check foodPoints property on the item directly (works reliably)
+  bot.on("death", () => {
+    if (target) stopFighting();
+  });
+
+  // Items carry no food data themselves, so look them up in minecraft-data
   bot.on("health", () => {
     if (!config.combat["auto-eat"]) return;
     try {
-      if (bot.food < 14) {
+      if (bot.food < 14 && !eating) {
         const food = bot.inventory
           .items()
-          .find((i) => i.foodPoints && i.foodPoints > 0);
+          .find((i) => mcData.foodsByName[i.name]);
         if (food) {
+          eating = true;
           bot
             .equip(food, "hand")
             .then(() => bot.consume())
-            .catch((e) => addLog("[AutoEat] Error:", e.message));
+            .catch((e) => addLog("[AutoEat] Error:", e.message))
+            .finally(() => (eating = false));
         }
       }
     } catch (e) {
@@ -1852,7 +1894,39 @@ function bedModule(bot, mcData) {
 
 // Chat module
 // FIX: wire up discord.events.chat flag
+// First match wins. \b keeps "hi" from matching inside words like "this"
+const CHAT_REPLIES = [
+  [/\b(help|commands)\b/, () => "Say hi, or ask: how are you, where are you, health, what are you doing"],
+  [/\bhow (are|r) (you|u)\b/, (bot) => (bot.health < 10 ? "A bit hurt, but hanging in there" : "Doing great, thanks!")],
+  [/\bwhere (are|r) (you|u)\b/, (bot) => {
+    const p = bot.entity.position;
+    return `I'm at x ${Math.floor(p.x)}, y ${Math.floor(p.y)}, z ${Math.floor(p.z)}`;
+  }],
+  [/\b(health|hp)\b/, (bot) => `Health ${Math.round(bot.health)}/20, food ${bot.food}/20`],
+  [/\b(what are (you|u) doing|wyd)\b/, () => (botState.fighting ? "Fighting a mob!" : "Just hanging around")],
+  [/\b(hello|hi|hey|yo)\b/, (bot, username) => `Hello, ${username}!`],
+  [/\b(bye|goodbye|cya)\b/, (bot, username) => `Bye, ${username}!`],
+  [/\b(thanks|thank you|ty)\b/, () => "You're welcome!"],
+];
+
+function chatReply(bot, username, message) {
+  const text = message.toLowerCase();
+  const match = CHAT_REPLIES.find(([pattern]) => pattern.test(text));
+  return match ? match[1](bot, username) : null;
+}
+
 function chatModule(bot) {
+  // One reply per player every few seconds, so the server doesn't kick the bot for spam
+  const lastReply = new Map();
+  const respond = (username, message, send) => {
+    if (!config.chat?.respond) return;
+    if (Date.now() - (lastReply.get(username) || 0) < 3000) return;
+    const reply = chatReply(bot, username, message);
+    if (!reply) return;
+    lastReply.set(username, Date.now());
+    send(reply);
+  };
+
   bot.on("chat", (username, message) => {
     if (!bot || username === bot.username) return;
 
@@ -1867,16 +1941,21 @@ function chatModule(bot) {
         sendDiscordWebhook(`💬 **${username}**: ${message}`, 0x7289da);
       }
 
-      if (config.chat && config.chat.respond) {
-        const lowerMsg = message.toLowerCase();
-        if (lowerMsg.includes("hello") || lowerMsg.includes("hi")) {
-          bot.chat(`Hello, ${username}!`);
-        }
-        if (message.startsWith("!tp ")) {
-          const target = message.split(" ")[1];
-          if (target) bot.chat(`/tp ${target}`);
-        }
+      respond(username, message, (reply) => bot.chat(reply));
+      if (config.chat?.respond && message.startsWith("!tp ")) {
+        const target = message.split(" ")[1];
+        if (target) bot.chat(`/tp ${target}`);
       }
+    } catch (e) {
+      addLog("[Chat] Error:", e.message);
+    }
+  });
+
+  // Private messages (/msg) get a private answer
+  bot.on("whisper", (username, message) => {
+    if (!bot || username === bot.username) return;
+    try {
+      respond(username, message, (reply) => bot.whisper(username, reply));
     } catch (e) {
       addLog("[Chat] Error:", e.message);
     }
