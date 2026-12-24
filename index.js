@@ -2054,8 +2054,16 @@ process.on("unhandledRejection", (reason) => {
   }
 });
 
+// Railway sends SIGTERM to the old deployment on redeploy. Leave the server
+// right away so the new deployment can log in with the same username.
 process.on("SIGTERM", () => {
-  addLog("[System] SIGTERM received — ignoring, bot will stay alive.");
+  addLog("[System] SIGTERM received — leaving the server and exiting.");
+  if (bot) {
+    bot.removeAllListeners();
+    bot.on("error", () => {});
+    try { bot.quit(); } catch (_) {}
+  }
+  setTimeout(() => process.exit(0), 1000);
 });
 
 process.on("SIGINT", () => {
