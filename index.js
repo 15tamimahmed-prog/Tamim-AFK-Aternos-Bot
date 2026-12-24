@@ -1609,6 +1609,9 @@ function initializeModules(bot, mcData, defaultMove) {
     ) {
       startLookAround(bot);
     }
+    if (config.movement["forced-move"]?.enabled) {
+      startForcedMove(bot);
+    }
   }
 
   // ---------- CUSTOM MODULES ----------
@@ -1632,13 +1635,52 @@ function initializeModules(bot, mcData, defaultMove) {
 // ============================================================
 // MOVEMENT HELPERS
 // ============================================================
+// Walk forward, back and jump using the movement keys directly, so the bot
+// still moves when the pathfinder has no route (walls, water, uneven ground).
+let forcedMoveActive = false;
+
+function startForcedMove(bot) {
+  forcedMoveActive = false; // a disconnect mid-move must not stick
+  const seconds = config.movement["forced-move"].interval;
+
+  addInterval(() => {
+    if (!botState.connected || !bot.entity) return;
+    forcedMoveActive = true;
+    const start = bot.entity.position.clone();
+    let farthest = 0;
+
+    bot.pathfinder.setGoal(null);
+    bot.clearControlStates();
+    if (config.utils["anti-afk"]?.sneak) bot.setControlState("sneak", true);
+    bot.look(Math.random() * Math.PI * 2, 0, true);
+    bot.setControlState("forward", true);
+    bot.setControlState("jump", true);
+
+    setTimeout(() => {
+      if (!bot.entity) return;
+      farthest = bot.entity.position.distanceTo(start);
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+      bot.setControlState("back", true);
+    }, 1500);
+
+    setTimeout(() => {
+      forcedMoveActive = false;
+      if (!bot.entity) return;
+      bot.setControlState("back", false);
+      botState.lastActivity = Date.now();
+      addLog(`[ForcedMove] Moved ${farthest.toFixed(1)} blocks and jumped`);
+    }, 3000);
+  }, seconds * 1000);
+}
+
 function startCircleWalk(bot, defaultMove) {
   const radius = config.movement["circle-walk"].radius;
   let angle = 0;
   let lastPathTime = 0;
 
   addInterval(() => {
-    if (!bot || !botState.connected) return;
+    if (!bot || !botState.connected || forcedMoveActive) return;
     const now = Date.now();
     if (now - lastPathTime < 2000) return;
     lastPathTime = now;
