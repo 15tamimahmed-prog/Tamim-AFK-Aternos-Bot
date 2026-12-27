@@ -5,6 +5,7 @@ const mineflayer = require("mineflayer");
 const { Movements, pathfinder, goals } = require("mineflayer-pathfinder");
 const { GoalBlock } = goals;
 const config = require("./settings.json");
+const ai = require("./ai");
 const express = require("express");
 const http = require("http");
 const https = require("https");
@@ -1447,7 +1448,14 @@ function initializeModules(bot, mcData, defaultMove) {
   // ---------- CHAT MESSAGES ----------
   if (config.utils["chat-messages"] && config.utils["chat-messages"].enabled) {
     const messages = config.utils["chat-messages"].messages;
-    if (config.utils["chat-messages"].repeat) {
+    if (ai.isEnabled()) {
+      // AI writes something new each time instead of the fixed messages
+      if (config.utils["chat-messages"].repeat) {
+        addInterval(() => {
+          if (botState.connected) ai.smallTalk(bot);
+        }, config.utils["chat-messages"]["repeat-delay"] * 1000);
+      }
+    } else if (config.utils["chat-messages"].repeat) {
       let i = 0;
       addInterval(() => {
         if (bot && botState.connected) {
@@ -1911,7 +1919,12 @@ function chatModule(bot) {
 
       if (config.chat && config.chat.respond) {
         const lowerMsg = message.toLowerCase();
-        if (lowerMsg.includes("hello") || lowerMsg.includes("hi")) {
+        if (ai.isEnabled()) {
+          // only real players, not server or plugin messages
+          if (bot.players[username] && !message.startsWith("!")) {
+            ai.reply(bot, username, message);
+          }
+        } else if (lowerMsg.includes("hello") || lowerMsg.includes("hi")) {
           bot.chat(`Hello, ${username}!`);
         }
         if (message.startsWith("!tp ")) {
@@ -2115,6 +2128,11 @@ addLog(`Server: ${config.server.ip}:${config.server.port}`);
 addLog(`Version: ${config.server.version}`);
 addLog(
   `Auto-Reconnect: ${config.utils["auto-reconnect"] ? "Enabled" : "Disabled"}`,
+);
+addLog(
+  ai.isEnabled()
+    ? "AI chat: Enabled"
+    : "AI chat: Disabled (set AI_API_KEY to turn it on)",
 );
 addLog("=".repeat(50));
 

@@ -36,6 +36,13 @@ We have made setup super easy! Check out the guide below:
 
 ---
 
+## 🧠 AI Chat
+Set the `AI_API_KEY` variable to a key from [Groq](https://console.groq.com/keys) and the bot replies to players and makes small talk on its own. Without it, the bot sends the fixed messages from `settings.json`.
+
+Optional: `AI_MODEL` and `AI_BASE_URL` to use another OpenAI-compatible provider.
+
+---
+
 ## ⚠️ Disclaimer
 This project is not affiliated with Aternos, Mojang, or Microsoft. Use at your own risk. Misuse may violate platform terms of service. This bot does not bypass Aternos queue limits; it only keeps the server active once it is online.
 
