@@ -1184,6 +1184,14 @@ function getReconnectDelay() {
   return delay + jitter;
 }
 
+// A dropped connection can still report errors later. Without a listener those
+// become uncaught exceptions that tear down the next, healthy connection.
+function discardBot(oldBot) {
+  oldBot.removeAllListeners();
+  oldBot.on("error", () => {});
+  oldBot.end();
+}
+
 function createBot() {
   if (isReconnecting) {
     addLog("[Bot] Already reconnecting, skipping...");
@@ -1194,8 +1202,7 @@ function createBot() {
   if (bot) {
     clearAllIntervals();
     try {
-      bot.removeAllListeners();
-      bot.end();
+      discardBot(bot);
     } catch (e) {
       addLog("[Cleanup] Error ending previous bot:", e.message);
     }
@@ -1220,7 +1227,8 @@ function createBot() {
       port: config.server.port,
       version: botVersion,
       hideErrors: false,
-      checkTimeoutInterval: 600000,
+      // Server pings every few seconds; silence this long means it crashed.
+      checkTimeoutInterval: 90000,
     });
 
     bot.loadPlugin(pathfinder);
@@ -1231,8 +1239,7 @@ function createBot() {
       if (!botState.connected) {
         addLog("[Bot] Connection timeout - no spawn received");
         try {
-          bot.removeAllListeners();
-          bot.end();
+          discardBot(bot);
         } catch (e) {
           /* ignore */
         }
