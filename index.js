@@ -5,6 +5,7 @@ const mineflayer = require("mineflayer");
 const { Movements, pathfinder, goals } = require("mineflayer-pathfinder");
 const { GoalBlock } = goals;
 const config = require("./settings.json");
+const setupBed = require("./bed");
 const express = require("express");
 const http = require("http");
 const https = require("https");
@@ -1359,7 +1360,14 @@ function createBot() {
       const msg = err.message || "";
       addLog(`[Bot] Error: ${msg}`);
       botState.errors.push({ type: "error", message: msg, time: Date.now() });
-      // Don't reconnect on error - let 'end' event handle it
+      // A failed version ping (server off or starting) never opens a socket,
+      // so 'end' may not fire: retry now instead of waiting for the timeout.
+      if (!bot._client.socket) {
+        bot.removeAllListeners();
+        bot.on("error", () => {});
+        scheduleReconnect();
+      }
+      // Otherwise let the 'end' event handle it
     });
   } catch (err) {
     addLog(`[Bot] Failed to create bot: ${err.message}`);
@@ -1609,6 +1617,9 @@ function initializeModules(bot, mcData, defaultMove) {
     ) {
       startLookAround(bot);
     }
+    if (config.movement["forced-move"]?.enabled) {
+      startForcedMove(bot);
+    }
   }
 
   // ---------- CUSTOM MODULES ----------
@@ -1620,7 +1631,7 @@ function initializeModules(bot, mcData, defaultMove) {
     combatModule(bot, mcData);
   }
   if (config.modules.beds) {
-    bedModule(bot, mcData);
+    bedState = setupBed(bot, mcData, addInterval);
   }
   if (config.modules.chat) {
     chatModule(bot);
@@ -1632,13 +1643,54 @@ function initializeModules(bot, mcData, defaultMove) {
 // ============================================================
 // MOVEMENT HELPERS
 // ============================================================
+// Walk forward, back and jump using the movement keys directly, so the bot
+// still moves when the pathfinder has no route (walls, water, uneven ground).
+let forcedMoveActive = false;
+let bedState = null;
+
+function startForcedMove(bot) {
+  forcedMoveActive = false; // a disconnect mid-move must not stick
+  const seconds = config.movement["forced-move"].interval;
+
+  addInterval(() => {
+    // Don't pull the bot out of bed or off a gathering trip
+    if (!botState.connected || !bot.entity || bot.isSleeping || bedState?.isBusy()) return;
+    forcedMoveActive = true;
+    const start = bot.entity.position.clone();
+    let farthest = 0;
+
+    bot.pathfinder.setGoal(null);
+    bot.clearControlStates();
+    if (config.utils["anti-afk"]?.sneak) bot.setControlState("sneak", true);
+    bot.look(Math.random() * Math.PI * 2, 0, true);
+    bot.setControlState("forward", true);
+    bot.setControlState("jump", true);
+
+    setTimeout(() => {
+      if (!bot.entity) return;
+      farthest = bot.entity.position.distanceTo(start);
+      bot.setControlState("jump", false);
+      bot.setControlState("forward", false);
+      bot.setControlState("back", true);
+    }, 1500);
+
+    setTimeout(() => {
+      forcedMoveActive = false;
+      if (!bot.entity) return;
+      bot.setControlState("back", false);
+      botState.lastActivity = Date.now();
+      addLog(`[ForcedMove] Moved ${farthest.toFixed(1)} blocks and jumped`);
+    }, 3000);
+  }, seconds * 1000);
+}
+
 function startCircleWalk(bot, defaultMove) {
   const radius = config.movement["circle-walk"].radius;
   let angle = 0;
   let lastPathTime = 0;
 
   addInterval(() => {
-    if (!bot || !botState.connected) return;
+    if (!bot || !botState.connected || forcedMoveActive) return;
     const now = Date.now();
     if (now - lastPathTime < 2000) return;
     lastPathTime = now;
@@ -1808,46 +1860,6 @@ function combatModule(bot, mcData) {
       addLog("[AutoEat] Error:", e.message);
     }
   });
-}
-
-// Bed module
-// FIX: bot.isSleeping can be stale; use a local isTryingToSleep guard to prevent double-sleep errors
-// FIX: place-night was false in default settings - documentation note added
-function bedModule(bot, mcData) {
-  let isTryingToSleep = false;
-
-  addInterval(async () => {
-    if (!bot || !botState.connected) return;
-    if (!config.beds["place-night"]) return; // FIX: check flag (was always skipping before)
-
-    try {
-      const isNight =
-        bot.time.timeOfDay >= 12500 && bot.time.timeOfDay <= 23500;
-
-      // FIX: use local guard instead of stale bot.isSleeping
-      if (isNight && !isTryingToSleep) {
-        const bedBlock = bot.findBlock({
-          matching: (block) => block.name.includes("bed"),
-          maxDistance: 8,
-        });
-
-        if (bedBlock) {
-          isTryingToSleep = true;
-          try {
-            await bot.sleep(bedBlock);
-            addLog("[Bed] Sleeping...");
-          } catch (e) {
-            // Can't sleep - maybe not night enough or monsters nearby
-          } finally {
-            isTryingToSleep = false;
-          }
-        }
-      }
-    } catch (e) {
-      isTryingToSleep = false;
-      addLog("[Bed] Error:", e.message);
-    }
-  }, 10000);
 }
 
 // Chat module
