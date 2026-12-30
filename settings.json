@@ -45,7 +45,7 @@
     "enabled": true,
     "forced-move": {
       "enabled": true,
-      "interval": 120
+      "interval": 30
     },
     "circle-walk": {
       "enabled": false,
@@ -62,15 +62,15 @@
     }
   },
   "modules": {
-    "avoidMobs": true,
-    "combat": true,
-    "beds": true,
+    "avoidMobs": false,
+    "combat": false,
+    "beds": false,
     "chat": true,
     "console-commands": true
   },
   "combat": {
-    "attack-mobs": true,
-    "auto-eat": true
+    "attack-mobs": false,
+    "auto-eat": false
   },
   "discord": {
     "enabled": false,
