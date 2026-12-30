@@ -6,8 +6,8 @@
     "type": "offline"
   },
   "server": {
-    "ip": "IftiTamim.aternos.me",
-    "port": 24599,
+    "ip": "Sol0.aternos.me",
+    "port": 43481,
     "version": "",
     "try-creative": false
   },
